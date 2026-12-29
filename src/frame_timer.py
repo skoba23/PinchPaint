@@ -22,6 +22,7 @@ class FrameTimer:
 
     def mark(self, stage: str) -> None:
         """Record the time since the previous mark as time spent in `stage`."""
+
         now = self._clock()
         # The first frames are slow while the camera and model start up.
         if self._frames >= WARMUP_FRAMES:

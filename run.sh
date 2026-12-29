@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 # Start PinchPaint from WSL: attach the webcam, run the app, then return the webcam
-# to Windows. If the wrong camera is chosen, set its BUSID: PINCHPAINT_BUSID=2-6 ./run.sh
+# to Windows. Arguments are forwarded, for example ./run.sh --resume
+# If the wrong camera is chosen, set its BUSID: PINCHPAINT_BUSID=2-6 ./run.sh
 set -euo pipefail
 cd "$(dirname "$(readlink -f "$0")")"
 
 DEVICE=/dev/video0
+CAMERA=${PINCHPAINT_CAMERA:-0}
 attached_busid=""
 
 fail() { echo "$*" >&2; exit 1; }
@@ -72,4 +74,4 @@ if command -v v4l2-ctl > /dev/null; then
         echo "Note: this camera has no steady frame rate setting; use good lighting."
 fi
 
-.venv/bin/python main.py
+.venv/bin/python main.py --camera "$CAMERA" "$@"

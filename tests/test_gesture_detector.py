@@ -13,7 +13,7 @@ from src.config import (
     THUMB_TIP,
     WRIST,
 )
-from src.gesture_detector import PinchDetector, PinchState
+from src.gesture_detector import OneEuroFilter, PinchDetector, PinchState
 
 WIDTH, HEIGHT = 640, 480
 NO_HAND: list[tuple[float, float]] = []
@@ -24,9 +24,13 @@ OPEN = PINCH_OFF + 0.05
 
 
 def make_hand(
-    ratio: float, palm_length: float = 100, palm_width: float = 70, scale: float = 1
+    ratio: float,
+    palm_length: float = 100,
+    palm_width: float = 70,
+    scale: float = 1,
 ) -> list[tuple[float, float]]:
     """Build a hand whose fingertip gap is `ratio` times an upright 100 px palm."""
+
     pixels = {
         WRIST: (0, 0),
         MIDDLE_FINGER_MCP: (0, -palm_length),
@@ -42,54 +46,83 @@ def make_hand(
     return landmarks
 
 
-def update(detector: PinchDetector, hand: list[tuple[float, float]]) -> PinchState:
-    return detector.update(hand, WIDTH, HEIGHT)
+
+class HandDriver:
+    """Feed hands with a fake clock so the filters behave deterministically."""
+
+    def __init__(self) -> None:
+        self.detector = PinchDetector()
+        self.now = 0.0
+
+    def update(self, hand: list[tuple[float, float]]) -> PinchState:
+        self.now += 0.033
+        return self.detector.update(hand, WIDTH, HEIGHT, self.now)
+
+    def until(self, hand: list[tuple[float, float]], frame_count: int) -> PinchState:
+        state: PinchState | None = None
+        for _ in range(frame_count):
+            state = self.update(hand)
+        assert state is not None
+        return state
 
 
 def test_open_hand_does_not_draw():
-    assert not update(PinchDetector(), make_hand(OPEN)).drawing
+    assert not HandDriver().update(make_hand(OPEN)).drawing
 
 
 def test_pinch_starts_and_release_stops_drawing():
-    detector = PinchDetector()
-    assert update(detector, make_hand(CLOSED)).drawing
-    assert not update(detector, make_hand(OPEN)).drawing
+    driver = HandDriver()
+    assert driver.until(make_hand(CLOSED), 2).drawing
+    assert not driver.until(make_hand(OPEN), 2).drawing
+
+
+def test_pinch_needs_two_frames_so_one_bad_frame_does_not_flicker():
+    driver = HandDriver()
+    assert not driver.update(make_hand(CLOSED)).drawing
+    assert driver.update(make_hand(CLOSED)).drawing
+    assert driver.update(make_hand(OPEN)).drawing
+    assert not driver.update(make_hand(OPEN)).drawing
 
 
 def test_gap_between_thresholds_keeps_the_current_state():
-    detector = PinchDetector()
-    assert not update(detector, make_hand(BETWEEN)).drawing
-    update(detector, make_hand(CLOSED))
-    assert update(detector, make_hand(BETWEEN)).drawing
+    driver = HandDriver()
+    assert not driver.until(make_hand(BETWEEN), 3).drawing
+    assert driver.until(make_hand(CLOSED), 2).drawing
+    assert driver.until(make_hand(BETWEEN), 3).drawing
 
 
 @pytest.mark.parametrize("scale", [0.4, 1, 2])
 def test_distance_from_camera_does_not_change_the_ratio(scale):
-    state = update(PinchDetector(), make_hand(CLOSED, scale=scale))
+    state = HandDriver().update(make_hand(CLOSED, scale=scale))
     assert state.ratio == pytest.approx(CLOSED)
 
 
 def test_brush_is_halfway_between_the_fingertips():
-    state = update(PinchDetector(), make_hand(0.2))
+    state = HandDriver().update(make_hand(0.2))
     assert state.midpoint == pytest.approx((310, 250))
 
 
 def test_tilting_the_hand_keeps_drawing():
-    detector = PinchDetector()
-    update(detector, make_hand(CLOSED))
-    assert update(detector, make_hand(CLOSED, palm_length=40)).drawing
+    driver = HandDriver()
+    assert driver.until(make_hand(CLOSED), 2).drawing
+    assert driver.update(make_hand(CLOSED, palm_length=40)).drawing
 
 
 def test_briefly_losing_the_hand_keeps_drawing():
-    detector = PinchDetector()
-    update(detector, make_hand(CLOSED))
-    for _ in range(MAX_LOST_FRAMES):
-        assert update(detector, NO_HAND).drawing
+    driver = HandDriver()
+    assert driver.until(make_hand(CLOSED), 2).drawing
+    assert driver.until(NO_HAND, MAX_LOST_FRAMES).drawing
 
 
 def test_losing_the_hand_for_longer_stops_drawing():
-    detector = PinchDetector()
-    update(detector, make_hand(CLOSED))
-    for _ in range(MAX_LOST_FRAMES + 1):
-        state = update(detector, NO_HAND)
-    assert not state.drawing
+    driver = HandDriver()
+    assert driver.until(make_hand(CLOSED), 2).drawing
+    assert not driver.until(NO_HAND, MAX_LOST_FRAMES + 1).drawing
+
+
+def test_one_euro_filter_smooths_a_jump():
+    filter_ = OneEuroFilter(min_cutoff=1.0, beta=0.0, d_cutoff=1.0)
+    assert filter_.filter(0.0, 0.033) == 0.0
+    jumped = filter_.filter(1.0, 0.033)
+    assert 0.0 < jumped < 1.0
+    assert filter_.filter(1.0, 0.033) > jumped
